@@ -69,6 +69,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
 
   <script>
     let isStreaming = false;
+    let streamGeneration = 0;
     let canvas, ctx, imgData;
 
     window.onload = () => {
@@ -99,37 +100,44 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
         streamBtn.innerText = "Stop Stream";
         streamBtn.classList.add("stop");
         updateStatus('Streaming live...', 'streaming');
-        fetchNextFrame(); // Kick off the loop
+        fetchNextFrame(++streamGeneration); // Kick off a new loop
       } else {
         isStreaming = false;
+        ++streamGeneration; // Ignore pending responses from this loop
         streamBtn.innerText = "Start Stream";
         streamBtn.classList.remove("stop");
         updateStatus('Stream paused', 'ready');
       }
     }
 
-    async function fetchNextFrame() {
-      if (!isStreaming) return; // Exit loop if stopped
+    async function fetchNextFrame(generation) {
+      const isCurrent = () => isStreaming && generation === streamGeneration;
+      if (!isCurrent()) return;
 
       try {
         const res = await fetch('/raw');
         if (!res.ok) throw new Error('ESP32 busy or offline');
         
         const buf = await res.arrayBuffer();
-        const u16 = new Uint16Array(buf);
+        if (!isCurrent()) return;
+        const expectedBytes = canvas.width * canvas.height * 2;
+        if (buf.byteLength !== expectedBytes) throw new Error('Incomplete RGB565 frame');
+        const view = new DataView(buf);
         const data = imgData.data;
 
         // Decode RGB565 to RGBA
-        for (let i = 0; i < u16.length; i++) {
-          let p = ((u16[i] & 0xFF) << 8) | ((u16[i] >> 8) & 0xFF);
+        for (let i = 0; i < view.byteLength / 2; i++) {
+          const p = view.getUint16(i * 2, false);
           data[i * 4]     = ((p >> 11) & 0x1F) * 255 / 31; // R
           data[i * 4 + 1] = ((p >> 5)  & 0x3F) * 255 / 63; // G
           data[i * 4 + 2] = (p         & 0x1F) * 255 / 31; // B
           data[i * 4 + 3] = 255;                           // Alpha
         }
         ctx.putImageData(imgData, 0, 0);
+        updateStatus('Streaming live...', 'streaming');
 
       } catch (err) {
+        if (!isCurrent()) return;
         console.error(err);
         updateStatus('Error: Connection lost or slow', 'error');
         // Add a slight delay before retrying to prevent crashing the browser if ESP resets
@@ -137,8 +145,8 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       }
 
       // If still streaming, immediately fetch the next frame once decoding finishes
-      if (isStreaming) {
-        requestAnimationFrame(fetchNextFrame); 
+      if (isCurrent()) {
+        requestAnimationFrame(() => fetchNextFrame(generation)); 
       }
     }
   </script>
